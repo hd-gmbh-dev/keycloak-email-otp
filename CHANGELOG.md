@@ -1,4 +1,13 @@
-## [2.2.1](https://github.com/5-stones/keycloak-email-otp/compare/2.2.0...2.2.1) (2026-07-28)
+## [2.2.2](https://github.com/5-stones/keycloak-email-otp/compare/v2.2.1...v2.2.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* count otp retries correctly, send a fresh code on resend and respect brute force lockout ([87707c4](https://github.com/5-stones/keycloak-email-otp/commit/87707c4c58d91dbb270d88e52b545a72ab7d01a5))
+
+
+
+## [2.2.1](https://github.com/5-stones/keycloak-email-otp/compare/2.2.0...v2.2.1) (2026-07-28)
 
 
 ### Features
