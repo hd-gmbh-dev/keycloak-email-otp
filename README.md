@@ -132,30 +132,25 @@ they login with this TOTP method.
 
 ## Release
 
-The standard release command for this project is:
+Open **Actions → Release → Run workflow** on `main`, choose `patch`, `minor`,
+or `major`, and start the run.
 
-```
-npm version
-```
+The workflow will:
 
-This command will:
+1. Increment the version in `package.json` and `pom.xml`
+1. Regenerate `CHANGELOG.md` from the commit history
+1. Commit that bump and tag it `vX.Y.Z`
+1. Build the provider jar
+1. Publish a GitHub Release with the jar attached
 
-1. Generate/update the Changelog
-1. Bump the package version
-1. Tag & pushing the commit
+The jar is named
+`com.weare5stones.keycloak.authenticators-emailtotp-X.Y.Z.jar`.
 
-e.g.
+The workflow pushes the release commit straight to `main`. If that branch is
+protected, allow `github-actions[bot]` to bypass the rule so the push can land.
 
-```
-npm version 1.2.17
-npm version patch // 1.2.17 -> 1.2.18
-```
-
-#### Why Yarn?
-
-Why are we using yarn on a Java project? Because we have standard tooling around
-Changelog generation and release based around `commitizen` and
-`conventional-changelog`. And we do what we want.
+Pushing a `vX.Y.Z` tag yourself still builds the jar and publishes the release.
+The button is the path that also bumps the version and updates the changelog.
 
 
 ## Contributing

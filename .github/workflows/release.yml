@@ -1,46 +1,168 @@
-name: release
+name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to increment
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
   push:
     tags:
-      - '*'
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  release:
+    name: Build and publish
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v3
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Run this workflow from the main branch. Selected ref: ${{ github.ref }}"
+          exit 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'adopt'
+          distribution: temurin
+          java-version: 17
+          cache: maven
 
-      - name: Build with Maven
-        run: mvn clean install
+      - name: Install release tooling
+        run: npm ci
 
-      - name: release
-        uses: actions/create-release@v1
-        id: create_release
-        with:
-          draft: false
-          prerelease: false
-          release_name: ${{ steps.version.outputs.version }}
-          tag_name: ${{ github.ref }}
-          body: https://github.com/5-stones/keycloak-email-otp/blob/main/CHANGELOG.md
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Bump version and update the changelog
+        id: version
+        run: |
+          set -euo pipefail
+          npm version "${{ inputs.bump }}" --no-git-tag-version --ignore-scripts
+          node ./bin/release.js
+          npx conventional-changelog -p angular -i CHANGELOG.md -s -r 0
+          version="$(node -p "require('./package.json').version")"
+          if git rev-parse "v${version}" >/dev/null 2>&1; then
+            echo "Tag v${version} already exists."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          awk 'BEGIN { section = 0 } /^## / { section++; if (section == 2) exit } section >= 1 { print }' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "Release ${version}" > release-notes.md
+          fi
+
+      - name: Build the provider jar
+        run: mvn -B clean package
+
+      - name: Commit and tag the release
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          git add package.json package-lock.json pom.xml CHANGELOG.md
+          git commit -m "${version}"
+          git tag "v${version}"
+
+      - name: Push commit and tag
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          git push origin HEAD:main
+          git push origin "v${version}"
+
+      - name: Publish the GitHub release
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          tag="v${version}"
+          jar="target/com.weare5stones.keycloak.authenticators-emailtotp-${version}.jar"
+          test -f "${jar}"
+          if gh release view "${tag}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${tag}" "${jar}" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "${tag}" \
+              --repo "${{ github.repository }}" \
+              --title "${tag}" \
+              --notes-file release-notes.md \
+              "${jar}"
+          fi
 
-      - name: Get the tag name
-        run: echo "TAG=${GITHUB_REF/refs\/tags\/v/}" >> $GITHUB_ENV
-      - name: upload artifact
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+  publish-tag:
+    name: Publish an existing tag
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./target/com.weare5stones.keycloak.authenticators-emailtotp-${{ env.TAG }}.jar
-          asset_name: com.weare5stones.keycloak.authenticators-emailtotp-${{ env.TAG }}.jar
-          asset_content_type: application/java-archive
+          distribution: temurin
+          java-version: 17
+          cache: maven
+
+      - name: Read the version from the tag
+        id: version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          version="${tag#v}"
+          pom_version="$(sed -n 's:.*<package.version>\([^<]*\)</package.version>.*:\1:p' pom.xml)"
+          if [ "${version}" != "${pom_version}" ]; then
+            echo "Tag ${tag} does not match pom.xml version ${pom_version}."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the provider jar
+        run: mvn -B clean package
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          tag="${{ steps.version.outputs.tag }}"
+          jar="target/com.weare5stones.keycloak.authenticators-emailtotp-${version}.jar"
+          test -f "${jar}"
+          if gh release view "${tag}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists."
+            exit 0
+          fi
+          gh release create "${tag}" \
+            --repo "${{ github.repository }}" \
+            --title "${tag}" \
+            --generate-notes \
+            "${jar}"
